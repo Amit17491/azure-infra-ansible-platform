@@ -1,0 +1,15 @@
+- name: Permit SSH from trusted management subnet
+  community.general.ufw:
+    rule: allow
+    port: "22"
+    proto: tcp
+    src: "{{ management_ssh_cidr }}"
+- name: Enable firewall with deny-incoming default
+  community.general.ufw:
+    state: enabled
+    policy: deny
+    direction: incoming
+- name: Allow outbound traffic
+  community.general.ufw:
+    policy: allow
+    direction: outgoing

@@ -1,0 +1,9 @@
+location = "centralindia"
+resource_group_name = "rg-azure-platform-dev"
+name_prefix = "azplat-dev"
+vnet_cidr = "10.20.0.0/16"
+subnet_cidr = "10.20.1.0/24"
+# Replace with the real management subnet. Do not use 0.0.0.0/0.
+ssh_source_cidr = "10.20.10.0/24"
+vm_size = "Standard_B2s"
+admin_username = "azureadmin"

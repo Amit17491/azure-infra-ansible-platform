@@ -1,0 +1,3 @@
+perform_package_upgrade: false
+reboot_after_upgrade: false
+reboot_timeout_seconds: 900

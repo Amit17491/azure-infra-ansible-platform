@@ -1,0 +1,11 @@
+.terraform/
+*.tfstate*
+*.tfplan*
+*.tfvars
+!*.tfvars.example
+*.pem
+*.key
+.env*
+!.env.example
+ansible/inventory/hosts
+*.retry

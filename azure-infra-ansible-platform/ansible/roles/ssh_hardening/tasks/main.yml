@@ -1,0 +1,17 @@
+- name: Configure SSH hardening
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/60-automation-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+  notify: Validate and reload SSH
+- name: Ensure SSH is enabled
+  ansible.builtin.service:
+    name: ssh
+    enabled: true
+    state: started

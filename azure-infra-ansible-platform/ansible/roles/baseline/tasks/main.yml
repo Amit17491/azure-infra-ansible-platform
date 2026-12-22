@@ -1,0 +1,8 @@
+- name: Refresh apt metadata
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+- name: Install baseline packages
+  ansible.builtin.apt:
+    name: [ca-certificates, curl, unattended-upgrades, ufw]
+    state: present

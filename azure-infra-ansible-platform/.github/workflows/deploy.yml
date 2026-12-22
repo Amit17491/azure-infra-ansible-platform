@@ -1,0 +1,119 @@
+name: Deploy Azure Infrastructure
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub Environment
+        type: choice
+        options: [dev, prod]
+        required: true
+      run_package_upgrade:
+        description: Enable OS package upgrades
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: azure-platform-${{ inputs.environment }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.8.5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Ansible tooling
+        run: |
+          pip install ansible-core==2.16.14 ansible-lint==24.10.0
+          ansible-galaxy collection install -r ansible/requirements.yml
+      - run: terraform -chdir=terraform/environments/${{ inputs.environment }} fmt -check -recursive
+      - run: terraform -chdir=terraform/environments/${{ inputs.environment }} init -backend=false
+      - run: terraform -chdir=terraform/environments/${{ inputs.environment }} validate
+      - run: ansible-lint ansible/
+      - run: ansible-playbook --syntax-check ansible/site.yml
+  deploy:
+    needs: validate
+    runs-on: [self-hosted, linux, azure-private-network]
+    environment: ${{ inputs.environment }}
+    env:
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ARM_USE_OIDC: "true"
+      TF_VAR_admin_ssh_public_key: ${{ secrets.TF_VAR_admin_ssh_public_key }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.8.5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Ansible
+        run: |
+          pip install ansible-core==2.16.14
+          ansible-galaxy collection install -r ansible/requirements.yml
+      - name: Configure backend
+        working-directory: terraform/environments/${{ inputs.environment }}
+        env:
+          STATE_RG: ${{ vars.TF_STATE_RESOURCE_GROUP }}
+          STATE_ACCOUNT: ${{ vars.TF_STATE_STORAGE_ACCOUNT }}
+          STATE_CONTAINER: ${{ vars.TF_STATE_CONTAINER }}
+        run: |
+          sed -i "s|<STATE_RESOURCE_GROUP>|$STATE_RG|" backend.tf
+          sed -i "s|<STATE_STORAGE_ACCOUNT>|$STATE_ACCOUNT|" backend.tf
+          sed -i "s|<STATE_CONTAINER>|$STATE_CONTAINER|" backend.tf
+      - name: Terraform init
+        working-directory: terraform/environments/${{ inputs.environment }}
+        run: terraform init -input=false
+      - name: Terraform plan
+        working-directory: terraform/environments/${{ inputs.environment }}
+        run: terraform plan -input=false -out=tfplan
+      - name: Terraform apply
+        working-directory: terraform/environments/${{ inputs.environment }}
+        run: terraform apply -input=false -auto-approve tfplan
+      - name: Read VM private IP
+        id: vm
+        working-directory: terraform/environments/${{ inputs.environment }}
+        run: echo "ip=$(terraform output -raw vm_private_ip)" >> "$GITHUB_OUTPUT"
+      - name: Create inventory and SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
+        run: |
+          mkdir -p ansible/inventory "$HOME/.ssh"
+          printf '[azure_linux]\nvm01 ansible_host=%s ansible_user=azureadmin\n' '${{ steps.vm.outputs.ip }}' > ansible/inventory/hosts
+          chmod 600 ansible/inventory/hosts
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/azure_automation"
+          chmod 600 "$HOME/.ssh/azure_automation"
+          ssh-keygen -y -f "$HOME/.ssh/azure_automation" >/dev/null
+          echo "ANSIBLE_PRIVATE_KEY_FILE=$HOME/.ssh/azure_automation" >> "$GITHUB_ENV"
+      - name: Wait for SSH
+        run: |
+          for n in $(seq 1 30); do
+            if ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -i "$HOME/.ssh/azure_automation" azureadmin@'${{ steps.vm.outputs.ip }}' true; then exit 0; fi
+            sleep 10
+          done
+          echo "SSH did not become available" >&2
+          exit 1
+      - name: Configure host with Ansible
+        env:
+          RUN_UPGRADE: ${{ inputs.run_package_upgrade }}
+        run: |
+          ansible-playbook -i ansible/inventory/hosts ansible/site.yml \
+            --private-key "$ANSIBLE_PRIVATE_KEY_FILE" \
+            --extra-vars "perform_package_upgrade=$RUN_UPGRADE"
+      - name: Remove temporary SSH key
+        if: always()
+        run: rm -f "$HOME/.ssh/azure_automation"

@@ -1,0 +1,40 @@
+- name: Capture pre-maintenance root disk usage
+  ansible.builtin.command: df -P /
+  register: disk_before
+  changed_when: false
+- name: Capture pre-maintenance SSH state
+  ansible.builtin.command: systemctl is-active ssh
+  register: ssh_before
+  changed_when: false
+  failed_when: ssh_before.rc != 0
+- name: Upgrade packages only when explicitly requested
+  ansible.builtin.apt:
+    upgrade: dist
+    update_cache: true
+    autoremove: true
+  when: perform_package_upgrade | bool
+  register: upgrade_result
+- name: Reboot only when explicitly requested and upgrade changed host
+  ansible.builtin.reboot:
+    reboot_timeout: "{{ reboot_timeout_seconds }}"
+  when:
+    - perform_package_upgrade | bool
+    - reboot_after_upgrade | bool
+    - upgrade_result is changed
+- name: Gather service facts after maintenance
+  ansible.builtin.service_facts:
+- name: Verify SSH service after maintenance
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.services['ssh.service'].state == 'running'
+    fail_msg: "SSH service is not running after maintenance."
+- name: Capture post-maintenance root disk usage
+  ansible.builtin.command: df -P /
+  register: disk_after
+  changed_when: false
+- name: Show maintenance verification
+  ansible.builtin.debug:
+    msg:
+      - "Before: {{ disk_before.stdout_lines | last }}"
+      - "After: {{ disk_after.stdout_lines | last }}"
+      - "SSH service is active."

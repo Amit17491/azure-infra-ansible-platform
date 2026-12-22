@@ -1,0 +1,2 @@
+[azure_linux]
+vm01 ansible_host=10.20.1.4 ansible_user=azureadmin
